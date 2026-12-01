@@ -140,6 +140,9 @@ def handle(conn, router):
         try:
             f = conn.makefile("rb")
             header = json.loads(f.readline())
+            if header.get("ping"):  # liveness check from vtype on F9
+                conn.sendall(b'{"ok": true}\n')
+                return
             pcm = f.read(header["nbytes"])
             text, dt = run(router, pcm, header.get("rate", RATE), header.get("lang"))
             resp = {"text": text, "seconds": dt}

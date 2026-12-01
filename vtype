@@ -113,6 +113,18 @@ class Recorder:
 
 # ---------------------------------------------------------------- ASR backends
 
+def server_process_running():
+    for pid in os.listdir("/proc"):
+        if pid.isdigit():
+            try:
+                with open(f"/proc/{pid}/cmdline", "rb") as f:
+                    if b"asr_server.py" in f.read():
+                        return True
+            except OSError:
+                pass
+    return False
+
+
 class LocalBackend:
     """asr_server.py on this machine, over a Unix socket."""
     name = "local"
@@ -125,6 +137,24 @@ class LocalBackend:
         with open(SERVER_LOG, "ab") as logf:
             subprocess.Popen([py, os.path.join(HERE, "asr_server.py"), "--warmup"],
                              stdin=subprocess.DEVNULL, stdout=logf, stderr=logf, start_new_session=True)
+
+    def check(self):
+        """None if the server is up (or still loading), else a message saying how to start it."""
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(2)
+                s.connect(SOCKET)
+                s.sendall(b'{"ping": true}\n')
+                if s.makefile("rb").readline():
+                    return None
+        except FileNotFoundError:
+            if server_process_running():
+                return None  # started but still loading the models; transcribe() waits for it
+        except OSError:  # refused (stale socket left by a dead server), timeout, reset
+            pass
+        server = os.path.join(HERE, "asr_server.py")
+        return (f"⚠ ASR server not running. Start it: rm -f {SOCKET} && "
+                f"{os.path.join(HERE, '.venv', 'bin', 'python')} {server} --warmup &  (or restart vtype)")
 
     def transcribe(self, pcm, lang, timeout=180):
         deadline = time.time() + timeout
@@ -429,6 +459,8 @@ def main():
                             status(f"⚠ mic: {rec.error}")
                         else:
                             threading.Thread(target=finish, args=(pcm, state["lang"]), daemon=True).start()
+                    elif problem := getattr(backend, "check", lambda: None)():
+                        status(problem)  # don't record speech that can't be transcribed
                     else:
                         rec.start()
                         status("🎙 REC")
